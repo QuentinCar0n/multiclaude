@@ -41,10 +41,10 @@ ditto -c -k --norsrc --noextattr --noqtn --keepParent "$APP" "$tmp/notarize.zip"
 out=$(xcrun notarytool submit "$tmp/notarize.zip" "${auth[@]}" --wait --output-format json)
 echo "$out"
 id=$(echo "$out" | plutil -extract id raw -o - -)
-status=$(echo "$out" | plutil -extract status raw -o - -)
-if [[ "$status" != "Accepted" ]]; then
+result=$(echo "$out" | plutil -extract status raw -o - -)
+if [[ "$result" != "Accepted" ]]; then
   xcrun notarytool log "$id" "${auth[@]}" || true
-  echo "Notarization failed: $status"; exit 1
+  echo "Notarization failed: $result"; exit 1
 fi
 xcrun stapler staple "$APP"
 xcrun stapler validate "$APP"
