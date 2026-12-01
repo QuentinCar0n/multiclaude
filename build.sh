@@ -50,6 +50,8 @@ cat > $APP/Contents/Info.plist <<PLIST
 PLIST
 codesign --force --sign - --identifier me.somalabs.multiclaude.cli $APP/Contents/Helpers/multiclaude
 codesign --force --sign - $APP
+# SIGN=1: Developer ID signature, notarization and staple instead of the ad hoc signature (see sign.sh).
+[[ "$SIGN" == 1 ]] && ./sign.sh $APP
 (cd build && ditto -c -k --norsrc --noextattr --noqtn --keepParent MultiClaude.app MultiClaude-$VERSION.zip)
 [[ "$1" == "--no-install" ]] && { echo "Built build/MultiClaude-$VERSION.zip"; exit 0; }
 mkdir -p ~/Applications

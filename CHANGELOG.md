@@ -1,5 +1,10 @@
 # MultiClaude release notes
 
+## Unreleased
+
+### Changed
+- **Notarized by Apple.** Releases are signed with a Developer ID and notarized, so macOS opens a downloaded MultiClaude without the right-click Open step. The app now runs with the hardened runtime. A Developer ID signature also keeps the same identity from one update to the next, so macOS should stop asking again for Accessibility and Automation after each update.
+
 ## 1.12 (build 20), 2026-11-27
 
 ### New

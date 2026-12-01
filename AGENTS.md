@@ -15,7 +15,8 @@ MultiClaude is a macOS menu bar app (Swift) that runs several Claude desktop acc
 | `cli/` | The `multiclaude` command (Go module `github.com/QuentinCar0n/multiclaude/cli`) and its tests |
 | `build.sh` | Builds the universal app and CLI; sets `VERSION` and `BUILD` |
 | `assets/AppIcon.png` | App icon source |
-| `.github/workflows/release.yml` | Tag-driven release: test, build, sign, publish, bump the Homebrew cask |
+| `.github/workflows/release.yml` | Tag-driven release: test, build, Developer ID sign + notarize, sign the update, publish, bump the Homebrew cask |
+| `sign.sh`, `MultiClaude.entitlements` | Developer ID signature with hardened runtime, notarization and staple (`SIGN=1 ./build.sh` locally, the release job in CI) |
 | `docs/index.html` | The GitHub Pages site |
 | `docs/guides/` | One-question guides linked from the README |
 | `preview/`, `docs/img/` | Screenshots for the README and the site |
