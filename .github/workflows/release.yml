@@ -87,13 +87,44 @@ jobs:
           name: MultiClaude-${{ env.VERSION }}
           path: build
 
+      # Developer ID signature + notarization, in this job so the build job never sees the certificate.
+      # Secrets (environment "release"): DEVELOPER_ID_P12 (base64 .p12), DEVELOPER_ID_P12_PASSWORD,
+      # NOTARY_KEY_P8 (base64 App Store Connect API key), NOTARY_KEY_ID, NOTARY_ISSUER.
+      - name: Notarize
+        env:
+          P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          for s in P12 P12_PASSWORD NOTARY_KEY_P8 NOTARY_KEY_ID NOTARY_ISSUER; do
+            test -n "${(P)s}" || { echo "$s secret is missing"; exit 1; }
+          done
+          kc="$RUNNER_TEMP/signing.keychain-db"; kcpw=$(uuidgen)
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/id.p12"
+          security import "$RUNNER_TEMP/id.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/id.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" > /dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          export NOTARY_KEY="$RUNNER_TEMP/notary.p8"
+          echo "$NOTARY_KEY_P8" | base64 --decode > "$NOTARY_KEY"
+          ditto -x -k "build/MultiClaude-$VERSION.zip" build/app
+          ./sign.sh build/app/MultiClaude.app
+          rm -f "$NOTARY_KEY" "build/MultiClaude-$VERSION.zip"
+          (cd build/app && ditto -c -k --norsrc --noextattr --noqtn --keepParent MultiClaude.app "../MultiClaude-$VERSION.zip")
+          security delete-keychain "$kc"
+        shell: zsh {0}
+
       # Installed copies only accept an update whose zip carries this signature.
       - name: Sign
         env:
           MULTICLAUDE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           test -n "$MULTICLAUDE_SIGNING_KEY" || { echo "UPDATE_SIGNING_KEY secret is missing"; exit 1; }
-          ditto -x -k "build/MultiClaude-$VERSION.zip" build/app
           bin=build/app/MultiClaude.app/Contents/MacOS/MultiClaude
           $bin --sign-update "build/MultiClaude-$VERSION.zip" > "build/MultiClaude-$VERSION.zip.sig"
           $bin --verify-update "build/MultiClaude-$VERSION.zip" "build/MultiClaude-$VERSION.zip.sig"
@@ -108,7 +139,7 @@ jobs:
             on' CHANGELOG.md > build/notes.md
           cat >> build/notes.md <<'NOTES'
 
-          **Install:** `brew install --cask quentincar0n/tap/multiclaude`, or unzip and move MultiClaude.app to Applications. The app is not notarized, so right-click it and choose Open the first time.
+          **Install:** `brew install --cask quentincar0n/tap/multiclaude`, or unzip and move MultiClaude.app to Applications. The app is signed with a Developer ID and notarized by Apple.
           NOTES
           flags=()
           if [[ "$VERSION" == *-* ]]; then

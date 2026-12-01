@@ -177,11 +177,7 @@ brew install --cask quentincar0n/tap/multiclaude
 
 1. Download `MultiClaude-<version>.zip` from [Releases](https://github.com/QuentinCar0n/multiclaude/releases/latest) and unzip it.
 2. Move `MultiClaude.app` to Applications.
-3. MultiClaude is not notarized by Apple yet, so macOS blocks the first launch. Right-click the app and choose **Open**, or run:
-
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/MultiClaude.app
-   ```
+3. Open it. MultiClaude is signed with a Developer ID and notarized by Apple since 1.13, so macOS opens it like any other app. Version 1.12 and earlier were not notarized: right-click the app and choose **Open** the first time, or run `xattr -dr com.apple.quarantine /Applications/MultiClaude.app`.
 
 Requires macOS 15 or later and the [Claude desktop app](https://claude.ai/download) in `/Applications`.
 
@@ -311,7 +307,7 @@ Yes. Right-click a profile, **Copy MCP Servers From**, or run `multiclaude mcp c
 Each release zip is signed with an Ed25519 key kept outside the repository, and MultiClaude refuses any update whose signature doesn't match the public key built into the app. See [How MultiClaude updates are verified](docs/guides/how-multiclaude-updates-are-verified.md).
 
 **Why does macOS refuse to open MultiClaude the first time?**
-It isn't notarized by Apple yet. Right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine /Applications/MultiClaude.app`. Homebrew installs avoid the manual step.
+It shouldn't since 1.13, which is signed with a Developer ID and notarized by Apple. Versions 1.12 and earlier were not: right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine /Applications/MultiClaude.app`.
 
 ## Documentation
 
@@ -361,7 +357,7 @@ Push a `v*` tag and [GitHub Actions](.github/workflows/release.yml) builds a uni
 
 ## Contributing
 
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Ideas on the list: notarized builds, keyboard and VoiceOver access to the profile rows, and a Windows port.
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Ideas on the list: keyboard and VoiceOver access to the profile rows, and a Windows port.
 
 ## Related
 

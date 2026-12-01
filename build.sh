@@ -1,8 +1,8 @@
 #!/bin/zsh
 # Build MultiClaude.app and install it to ~/Applications.
 set -e
-VERSION=${VERSION:-1.12}   # bump with a CHANGELOG.md entry; CI sets it from the tag
-BUILD=${BUILD:-20}
+VERSION=${VERSION:-1.13}   # bump with a CHANGELOG.md entry; CI sets it from the tag
+BUILD=${BUILD:-21}
 cd "${0:A:h}"
 APP=build/MultiClaude.app
 rm -rf build && mkdir -p $APP/Contents/MacOS
@@ -50,6 +50,8 @@ cat > $APP/Contents/Info.plist <<PLIST
 PLIST
 codesign --force --sign - --identifier me.somalabs.multiclaude.cli $APP/Contents/Helpers/multiclaude
 codesign --force --sign - $APP
+# SIGN=1: Developer ID signature, notarization and staple instead of the ad hoc signature (see sign.sh).
+[[ "$SIGN" == 1 ]] && ./sign.sh $APP
 (cd build && ditto -c -k --norsrc --noextattr --noqtn --keepParent MultiClaude.app MultiClaude-$VERSION.zip)
 [[ "$1" == "--no-install" ]] && { echo "Built build/MultiClaude-$VERSION.zip"; exit 0; }
 mkdir -p ~/Applications
