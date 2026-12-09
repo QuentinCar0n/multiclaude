@@ -1,5 +1,11 @@
 # MultiClaude release notes
 
+## Unreleased (1.13.1, build 22)
+
+### Fixed
+- **One password prompt, then none.** Keeping the Mac awake with the lid closed asked for the administrator password every time when the password-free rule was missing (a macOS update can empty /etc/sudoers.d). The one prompt now also installs the rule, so the next ones need no password.
+- **Profile icons after a Claude update.** Claude updates a profile's copy in place, and macOS then guards that copy, so its icon could not be set and the Dock showed plain Claude. MultiClaude now clones the updated copy again while it is closed, and the fresh clone takes the icon.
+
 ## 1.13 (build 21), 2026-11-30
 
 ### Changed

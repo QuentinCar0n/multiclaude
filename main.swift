@@ -2048,7 +2048,20 @@ enum Root {
             }
             Log.write("lid: sudo -n pmset \(args.joined(separator: " ")) refused, asking for the password instead")
         }
-        return admin("/usr/bin/pmset " + args.joined(separator: " "))
+        // No rule (never installed, or a macOS update emptied /etc/sudoers.d): the one password prompt
+        // installs the rule and runs the command, so the next ones need no password.
+        let ok = admin(installCommand() + " && /usr/bin/pmset " + args.joined(separator: " "))
+        Log.write(installed ? "lid helper installed (\(sudoersPath)) with pmset \(args.joined(separator: " "))" : "lid: pmset \(args.joined(separator: " ")) \(ok ? "ran" : "refused")")
+        if installed { Recovery.installAgent() }
+        return ok
+    }
+
+    // Writes the rule to a temp file and returns the root command that checks it with visudo and
+    // installs it root-owned and 0440. The temp file is removed by the caller's defer or by the system.
+    static func installCommand() -> String {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("multiclaude-sudoers-\(UUID().uuidString)")
+        try? sudoersText(user: NSUserName()).write(to: tmp, atomically: true, encoding: .utf8)
+        return "/usr/sbin/visudo -cf \(shellQuote(tmp.path)) && /usr/bin/install -m 0440 -o root -g wheel \(shellQuote(tmp.path)) \(sudoersPath); /bin/rm -f \(shellQuote(tmp.path)); /bin/test -f \(sudoersPath)"
     }
 
     // One administrator prompt for a shell command (macOS's own dialog; MultiClaude never sees the password).
@@ -2061,10 +2074,7 @@ enum Root {
 
     // Writes the rule to a temp file, checks it with visudo, then installs it root-owned and 0440.
     static func install() -> Bool {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("multiclaude-sudoers-\(UUID().uuidString)")
-        guard (try? sudoersText(user: NSUserName()).write(to: tmp, atomically: true, encoding: .utf8)) != nil else { return false }
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        let ok = admin("/usr/sbin/visudo -cf \(shellQuote(tmp.path)) && /usr/bin/install -m 0440 -o root -g wheel \(shellQuote(tmp.path)) \(sudoersPath)")
+        let ok = admin(installCommand())
         Log.write(ok ? "lid helper installed (\(sudoersPath))" : "lid helper not installed")
         return ok && installed
     }
@@ -3660,7 +3670,17 @@ enum Runtimes {
                 if stamped == stamp(p, version: current) && hasLook(rt) { return rt }
                 // macOS guards an app bundle once it has run (App Management), so the icon can fail on an
                 // older copy. A fresh clone isn't guarded yet: same version, so it is made again below.
-                if applyLook(p, to: rt, version: current) || current != sourceVersion { return rt }
+                if applyLook(p, to: rt, version: current) { return rt }
+                if current != sourceVersion {
+                    // Claude's own updater moved this copy ahead of Claude.app, and macOS now guards it.
+                    // A clone of the copy itself is fresh, so it takes the icon and keeps the newer Claude.
+                    if let fresh = recloneInPlace(rt) {
+                        Log.write("profile copy \(fresh.lastPathComponent): cloned again to take its icon")
+                        applyLook(p, to: fresh, version: current)
+                        return fresh
+                    }
+                    return rt
+                }
                 Log.write("profile copy \(rt.lastPathComponent): made again to take its icon")
             }
             try? fm.removeItem(at: rt)
@@ -3678,6 +3698,23 @@ enum Runtimes {
         }
         applyLook(p, to: want, version: sourceVersion)
         return want
+    }
+
+    // Replaces a closed copy with an APFS clone of itself (a new, unguarded bundle at the same path).
+    // On failure the original stays where it was.
+    static func recloneInPlace(_ app: URL) -> URL? {
+        let fm = FileManager.default
+        let tmp = app.deletingLastPathComponent().appendingPathComponent(".reclone-\(UUID().uuidString).app")
+        guard clonefile(app.path, tmp.path, 0) == 0 else { return nil }
+        // The clone carries the old bundle's Icon file and Finder flag; drop them so setIcon starts clean.
+        try? fm.removeItem(at: tmp.appendingPathComponent("Icon\r"))
+        let old = app.deletingLastPathComponent().appendingPathComponent(".old-\(UUID().uuidString).app")
+        guard (try? fm.moveItem(at: app, to: old)) != nil else { try? fm.removeItem(at: tmp); return nil }
+        guard (try? fm.moveItem(at: tmp, to: app)) != nil else {
+            try? fm.moveItem(at: old, to: app); try? fm.removeItem(at: tmp); return nil
+        }
+        try? fm.removeItem(at: old)
+        return app
     }
 
     // A folder's custom icon lives in an "Icon\r" file at its root, outside the sealed Contents.
