@@ -22,6 +22,7 @@ echo "Signing with: $SIGN_IDENTITY"
 # with it on: Apple Events (sign-in relay, lid helper prompt).
 opts=(--force --options runtime --timestamp --sign "$SIGN_IDENTITY")
 codesign "${opts[@]}" --identifier me.somalabs.multiclaude.cli "$APP/Contents/Helpers/multiclaude"
+codesign "${opts[@]}" --identifier me.somalabs.multiclaude.helper "$APP/Contents/MacOS/MultiClaudeHelper"
 codesign "${opts[@]}" --entitlements MultiClaude.entitlements "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 

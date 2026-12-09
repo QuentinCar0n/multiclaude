@@ -1,8 +1,8 @@
 #!/bin/zsh
 # Build MultiClaude.app and install it to ~/Applications.
 set -e
-VERSION=${VERSION:-1.13}   # bump with a CHANGELOG.md entry; CI sets it from the tag
-BUILD=${BUILD:-21}
+VERSION=${VERSION:-1.13.1}   # bump with a CHANGELOG.md entry; CI sets it from the tag
+BUILD=${BUILD:-22}
 cd "${0:A:h}"
 APP=build/MultiClaude.app
 rm -rf build && mkdir -p $APP/Contents/MacOS
@@ -13,6 +13,23 @@ for ARCH in arm64 x86_64; do
 done
 lipo -create build/MultiClaude-arm64 build/MultiClaude-x86_64 -output $APP/Contents/MacOS/MultiClaude
 rm build/MultiClaude-arm64 build/MultiClaude-x86_64
+# The root helper for lid-closed keep-awake (Helper.swift), registered with SMAppService from this plist.
+for ARCH in arm64 x86_64; do
+  swiftc -O -target $ARCH-apple-macos15.0 -o build/MultiClaudeHelper-$ARCH Helper.swift
+done
+lipo -create build/MultiClaudeHelper-arm64 build/MultiClaudeHelper-x86_64 -output $APP/Contents/MacOS/MultiClaudeHelper
+rm build/MultiClaudeHelper-arm64 build/MultiClaudeHelper-x86_64
+mkdir -p $APP/Contents/Library/LaunchDaemons
+cat > $APP/Contents/Library/LaunchDaemons/me.somalabs.multiclaude.helper.plist <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>me.somalabs.multiclaude.helper</string>
+  <key>BundleProgram</key><string>Contents/MacOS/MultiClaudeHelper</string>
+  <key>MachServices</key><dict><key>me.somalabs.multiclaude.helper</key><true/></dict>
+  <key>AssociatedBundleIdentifiers</key><array><string>me.somalabs.multiclaude</string></array>
+</dict></plist>
+PLIST
 # The multiclaude command line tool (cli/, Go), also universal. It lives in Helpers because the volume
 # ignores case, so MacOS/multiclaude would be the app's own MultiClaude executable.
 mkdir -p $APP/Contents/Helpers
@@ -49,6 +66,7 @@ cat > $APP/Contents/Info.plist <<PLIST
 </dict></plist>
 PLIST
 codesign --force --sign - --identifier me.somalabs.multiclaude.cli $APP/Contents/Helpers/multiclaude
+codesign --force --sign - --identifier me.somalabs.multiclaude.helper $APP/Contents/MacOS/MultiClaudeHelper
 codesign --force --sign - $APP
 # SIGN=1: Developer ID signature, notarization and staple instead of the ad hoc signature (see sign.sh).
 [[ "$SIGN" == 1 ]] && ./sign.sh $APP
