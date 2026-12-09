@@ -3,8 +3,8 @@
 ## Unreleased (1.13.1, build 22)
 
 ### Fixed
-- **One password prompt, then none.** Keeping the Mac awake with the lid closed asked for the administrator password every time when the password-free rule was missing (a macOS update can empty /etc/sudoers.d). The one prompt now also installs the rule, so the next ones need no password.
-- **Profile icons after a Claude update.** Claude updates a profile's copy in place, and macOS then guards that copy, so its icon could not be set and the Dock showed plain Claude. MultiClaude now clones the updated copy again while it is closed, and the fresh clone takes the icon.
+- **No more password prompts for lid keep-awake.** The four root pmset commands now go through a small helper daemon inside MultiClaude.app (SMAppService), allowed once in System Settings > General > Login Items. Unlike the old /etc/sudoers.d rule, which macOS updates wipe, it stays allowed after updates, and it undoes its changes when MultiClaude quits or crashes. Unsigned builds keep the sudoers rule, now installed by the same single prompt.
+- **Profile icons after a Claude update.** Claude updates a profile's copy in place, and macOS then guards that copy, so its icon could not be set and the Dock showed plain Claude. MultiClaude now clones the updated copy again while it is closed, and the fresh clone takes the icon. With MultiClaude allowed in App Management (asked once), the icon also comes back while the copy is open.
 
 ## 1.13 (build 21), 2026-11-30
 

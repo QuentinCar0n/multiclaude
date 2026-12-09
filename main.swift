@@ -2019,6 +2019,12 @@ enum HotKey {
 // lid actions that undo themselves on open, battery and heat floors, and a recovery agent that undoes a
 // session's changes if MultiClaude is gone. Rewritten here, smaller; see NOTICE.
 
+// Same protocol as Helper.swift (the root daemon); the two must stay in step.
+@objc protocol PowerHelperProtocol {
+    func pmset(_ args: [String], reply: @escaping (Bool) -> Void)
+    func version(reply: @escaping (String) -> Void)
+}
+
 // Root-only pmset changes. With the helper installed, a sudoers rule lets these four commands run without
 // a password; otherwise macOS asks for the administrator password each time.
 enum Root {
@@ -2026,17 +2032,74 @@ enum Root {
     static let pmsetCommands = [["-a", "disablesleep", "1"], ["-a", "disablesleep", "0"],
                                 ["-b", "lowpowermode", "1"], ["-b", "lowpowermode", "0"]]
 
-    static var installed: Bool { FileManager.default.fileExists(atPath: sudoersPath) }
+    // Password-free when the root helper daemon is on (survives macOS updates) or the older sudoers rule
+    // is there (macOS updates can empty /etc/sudoers.d, so it is only a fallback now).
+    static var installed: Bool { helperEnabled || sudoersInstalled }
+    static var sudoersInstalled: Bool { FileManager.default.fileExists(atPath: sudoersPath) }
 
     static func sudoersText(user: String) -> String {
         "# Installed by MultiClaude: lets \(user) keep the Mac awake with the lid closed without a password.\n"
             + "\(user) ALL=(root) NOPASSWD: " + pmsetCommands.map { "/usr/bin/pmset " + $0.joined(separator: " ") }.joined(separator: ", ") + "\n"
     }
 
+    // MARK: root helper daemon (Helper.swift, Contents/Library/LaunchDaemons)
+
+    static let helperLabel = "me.somalabs.multiclaude.helper"
+    static var helperService: SMAppService { SMAppService.daemon(plistName: helperLabel + ".plist") }
+    static var helperEnabled: Bool { helperService.status == .enabled }
+    static var helperAwaitingApproval: Bool { helperService.status == .requiresApproval }
+
+    // One connection for the whole run: the helper undoes what it turned on when it drops.
+    private static var connection: NSXPCConnection?
+    private static let connectionLock = NSLock()
+
+    private static func helperProxy(_ onError: @escaping (Error) -> Void) -> PowerHelperProtocol? {
+        connectionLock.lock(); defer { connectionLock.unlock() }
+        if connection == nil {
+            let c = NSXPCConnection(machServiceName: helperLabel, options: .privileged)
+            c.remoteObjectInterface = NSXPCInterface(with: PowerHelperProtocol.self)
+            c.invalidationHandler = { connectionLock.lock(); connection = nil; connectionLock.unlock() }
+            c.resume()
+            connection = c
+        }
+        return connection?.synchronousRemoteObjectProxyWithErrorHandler(onError) as? PowerHelperProtocol
+    }
+
+    // nil when the helper can't be reached (not approved, unsigned build, gone).
+    static func helperPmset(_ args: [String]) -> Bool? {
+        guard helperEnabled else { return nil }
+        var result: Bool?
+        var failed = false
+        let proxy = helperProxy { err in failed = true; Log.write("lid helper: \(err.localizedDescription)") }
+        proxy?.pmset(args) { result = $0 }
+        return failed ? nil : result
+    }
+
+    // Registers the daemon. macOS then lists it in Login Items, where it is allowed once (no password
+    // prompt from MultiClaude, and it stays allowed across macOS updates).
+    @discardableResult
+    static func registerHelper(openSettings: Bool) -> Bool {
+        let svc = helperService
+        if svc.status == .enabled { return true }
+        do { try svc.register() } catch { Log.write("lid helper: register failed (\(error.localizedDescription))") }
+        if svc.status == .requiresApproval {
+            Log.write("lid helper: waiting for approval in Login Items")
+            if openSettings, !UserDefaults.standard.bool(forKey: "helperApprovalShown") {
+                UserDefaults.standard.set(true, forKey: "helperApprovalShown")
+                SMAppService.openSystemSettingsLoginItems()
+            }
+        }
+        if svc.status == .enabled { Log.write("lid helper: daemon enabled") }
+        return svc.status == .enabled
+    }
+
     @discardableResult
     static func pmset(_ args: [String]) -> Bool {
         guard pmsetCommands.contains(args) else { return false }
-        if installed {
+        if let ok = helperPmset(args) { return ok }
+        registerHelper(openSettings: true)
+        if let ok = helperPmset(args) { return ok }
+        if sudoersInstalled {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
             p.arguments = ["-n", "/usr/bin/pmset"] + args
@@ -2048,16 +2111,16 @@ enum Root {
             }
             Log.write("lid: sudo -n pmset \(args.joined(separator: " ")) refused, asking for the password instead")
         }
-        // No rule (never installed, or a macOS update emptied /etc/sudoers.d): the one password prompt
-        // installs the rule and runs the command, so the next ones need no password.
+        // Neither the helper (waiting for approval, or an unsigned build) nor the rule: the one password
+        // prompt also installs the rule, so the next ones need no password until the helper is allowed.
         let ok = admin(installCommand() + " && /usr/bin/pmset " + args.joined(separator: " "))
-        Log.write(installed ? "lid helper installed (\(sudoersPath)) with pmset \(args.joined(separator: " "))" : "lid: pmset \(args.joined(separator: " ")) \(ok ? "ran" : "refused")")
-        if installed { Recovery.installAgent() }
+        Log.write(sudoersInstalled ? "lid: sudoers rule installed (\(sudoersPath)) with pmset \(args.joined(separator: " "))" : "lid: pmset \(args.joined(separator: " ")) \(ok ? "ran" : "refused")")
+        if sudoersInstalled { Recovery.installAgent() }
         return ok
     }
 
     // Writes the rule to a temp file and returns the root command that checks it with visudo and
-    // installs it root-owned and 0440. The temp file is removed by the caller's defer or by the system.
+    // installs it root-owned and 0440.
     static func installCommand() -> String {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("multiclaude-sudoers-\(UUID().uuidString)")
         try? sudoersText(user: NSUserName()).write(to: tmp, atomically: true, encoding: .utf8)
@@ -2072,16 +2135,23 @@ enum Root {
         return err == nil
     }
 
-    // Writes the rule to a temp file, checks it with visudo, then installs it root-owned and 0440.
+    // The helper daemon first; the sudoers rule only when the daemon can't run (unsigned build).
     static func install() -> Bool {
+        if registerHelper(openSettings: false) { return true }
+        if helperAwaitingApproval { SMAppService.openSystemSettingsLoginItems(); return false }
         let ok = admin(installCommand())
-        Log.write(ok ? "lid helper installed (\(sudoersPath))" : "lid helper not installed")
-        return ok && installed
+        Log.write(ok ? "lid: sudoers rule installed (\(sudoersPath))" : "lid helper not installed")
+        return ok && sudoersInstalled
     }
 
     static func uninstall() -> Bool {
+        if helperService.status != .notRegistered {
+            do { try helperService.unregister(); Log.write("lid helper: daemon removed") }
+            catch { Log.write("lid helper: unregister failed (\(error.localizedDescription))") }
+        }
+        guard sudoersInstalled else { return true }
         let ok = admin("/bin/rm -f \(sudoersPath)")
-        Log.write(ok ? "lid helper removed" : "lid helper not removed")
+        Log.write(ok ? "lid: sudoers rule removed" : "lid: sudoers rule not removed")
         return ok
     }
 
@@ -2267,10 +2337,12 @@ enum Recovery {
     log() { echo "$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ) recovery: $1" >> "$HOME/Library/Logs/MultiClaude.log"; }
     left=0
     if [ "$(val disablesleep)" = "1" ]; then
-      /usr/bin/sudo -n /usr/bin/pmset -a disablesleep 0 && log "sleep allowed again" || left=1
+      if /usr/bin/pmset -g | /usr/bin/grep -q 'SleepDisabled[[:space:]]*0'; then log "sleep allowed again (by the helper)"
+      else /usr/bin/sudo -n /usr/bin/pmset -a disablesleep 0 && log "sleep allowed again" || left=1; fi
     fi
     if [ "$(val lowpower)" = "1" ]; then
-      /usr/bin/sudo -n /usr/bin/pmset -b lowpowermode 0 && log "Low Power Mode off" || left=1
+      if /usr/bin/pmset -g | /usr/bin/grep -q 'lowpowermode[[:space:]]*0'; then log "Low Power Mode off (by the helper)"
+      else /usr/bin/sudo -n /usr/bin/pmset -b lowpowermode 0 && log "Low Power Mode off" || left=1; fi
     fi
     for p in $(val frozen); do /bin/kill -CONT "$p" 2>/dev/null; done
     [ -n "$(val frozen)" ] && log "resumed paused apps"
@@ -2408,7 +2480,7 @@ final class Awake: ObservableObject {
         undoLeftovers()
         LidObserver.shared.onChange = { Awake.shared.lidChanged($0) }
         LidObserver.shared.start()
-        if isOn(.lidClosed) { Recovery.installAgent() }
+        if isOn(.lidClosed) { Recovery.installAgent(); Root.registerHelper(openSettings: true) }
         lastOnAC = Power.snapshot().onAC
         powerSource = IOPSNotificationCreateRunLoopSource({ _ in
             MainActor.assumeIsolated { Awake.shared.powerChanged() }
@@ -3658,8 +3730,12 @@ enum Runtimes {
                 // Only the icon can change under a running copy: it sits outside the bundle's code.
                 let stamped = (try? String(contentsOf: stampURL(p.id), encoding: .utf8)) ?? ""
                 let current = version(rt) ?? ""
-                if stamped.hasPrefix("\(format)|"), stamped != stamp(p, version: current) {
-                    applyLook(p, to: rt, version: current, register: false)
+                // Claude's updater swaps the bundle under a running copy and its icon goes with it: try
+                // again, at most every 10 minutes. That only works with App Management allowed.
+                let lost = !hasLook(rt) && Date().timeIntervalSince(lastRetry[p.id] ?? .distantPast) > 600
+                if stamped.hasPrefix("\(format)|"), stamped != stamp(p, version: current) || lost {
+                    lastRetry[p.id] = Date()
+                    if !applyLook(p, to: rt, version: current, register: false) { askAppManagementOnce() }
                 }
                 return rt
             }
@@ -3698,6 +3774,29 @@ enum Runtimes {
         }
         applyLook(p, to: want, version: sourceVersion)
         return want
+    }
+
+    private static var lastRetry: [UUID: Date] = [:]
+
+    // macOS guards an app bundle once it has run; only apps allowed in App Management may change it.
+    // Asked once: with it, a profile copy keeps its icon even when Claude updates it while open.
+    static func askAppManagementOnce() {
+        let key = "appManagementAsked"
+        guard !UserDefaults.standard.bool(forKey: key),
+              !CommandLine.arguments.contains(where: { $0.hasPrefix("--") }) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        DispatchQueue.main.async {
+            let a = NSAlert()
+            a.messageText = "Keep profile icons after Claude updates?"
+            a.informativeText = "Allow MultiClaude in System Settings > Privacy & Security > App Management."
+            a.addButton(withTitle: "Open Settings")
+            a.addButton(withTitle: "Not Now")
+            NSApp.activate(ignoringOtherApps: true)
+            if a.runModal() == .alertFirstButtonReturn,
+               let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AppBundles") {
+                NSWorkspace.shared.open(url)
+            }
+        }
     }
 
     // Replaces a closed copy with an APFS clone of itself (a new, unguarded bundle at the same path).
@@ -4217,12 +4316,12 @@ struct ProfileRow: View {
 enum Dialogs {
     static func confirmHelper() -> Bool {
         alert("Keep the Mac awake with the lid closed, without a password?",
-              "MultiClaude adds a rule in /etc/sudoers.d/multiclaude so four commands run without your password: pmset -a disablesleep 1 and 0, and pmset -b lowpowermode 1 and 0. They only change sleep and Low Power Mode, but any app running as you could run them too. macOS asks for your password once to install it. A recovery agent also checks every minute and undoes a session's changes if MultiClaude isn't running.",
+              "MultiClaude adds a small helper that runs four commands for it, and only for it: pmset -a disablesleep 1 and 0, and pmset -b lowpowermode 1 and 0. Allow \"MultiClaude\" once in System Settings > General > Login Items. It stays allowed after macOS updates, and it undoes its changes if MultiClaude quits.",
               buttons: ["Install", "Cancel"]).0 == 0
     }
 
     static func confirmRemoveHelper() -> Bool {
-        alert("Remove Password-Free Lid Mode?", "MultiClaude deletes /etc/sudoers.d/multiclaude. Keeping the Mac awake with the lid closed will ask for your password again.",
+        alert("Remove Password-Free Lid Mode?", "MultiClaude removes its helper. Keeping the Mac awake with the lid closed will ask for your password again.",
               buttons: ["Remove", "Cancel"]).0 == 0
     }
 
@@ -5795,6 +5894,14 @@ if args.count == 3, args[1] == "--export-profile-icon" {   // --export-profile-i
     }
     exit(0)
 }
+// Checks the root helper end to end with a command that changes nothing on a Mac that can sleep.
+if args.count == 2, args[1] == "--helper-check" {
+    print("helper status: \(Root.helperService.status.rawValue) (1 = enabled, 2 = waiting for approval)")
+    let r = Root.helperPmset(["-a", "disablesleep", "0"])
+    print("pmset -a disablesleep 0 through the helper: \(r.map { $0 ? "ok" : "refused" } ?? "unreachable")")
+    exit(r == true ? 0 : 1)
+}
+
 if args.count == 2, args[1] == "--selftest-awake" {
     // Scroll flip on synthetic wheel (line), smooth mouse (continuous, no phase) and trackpad (continuous
     // with a gesture phase) events, and the keep-awake labels.
